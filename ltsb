@@ -1,0 +1,367 @@
+# Azure Load Testing
+
+Security baseline
+
+[[_TOC_]]
+
+## 1. Management summary
+
+To comply with Achmea Enterprise Security Architecture (ESA) requirements this security baseline is implemented.  
+To stay in control of these measures the control framework is checked and a mapping is added in this baseline.  
+  
+Azure Load Testing (`Microsoft.LoadTestService/loadTests`) is a fully managed load-testing service that enables teams to generate high-scale load (Apache JMeter / Locust) against web applications and APIs, including private endpoints via Virtual Network (VNet) injection.  
+  
+More information of the control framework can be found here: [CFW](https://achmea.sharepoint.com/sites/SP-15658/SitePages/Control-Framework.aspx).\
+More information on the enterprise security architecture can be found here: [ESA](https://achmea.sharepoint.com/sites/SP-15648).\
+Service ownership: Azure Cloud Team.
+Last review and date: See History.
+
+## 2. Generic component information
+
+This Security Baseline is created for the use of Azure Load Testing (`Microsoft.LoadTestService/loadTests`, API `2022-12-01`) in the Achmea Azure Foundation environment.  
+
+All Azure components are created by the use of ARM or Bicep templates which are deployed by an Azure DevOps pipeline.\
+The ARM templates that are available can be found in the [Cloud Catalog](https://dev.azure.com/nld-achmea-p01/Azure.Cloud/_git/azure-arm-templates?path=%2Fcomponents%2Freadme.md&version=GBmain).\
+The Bicep templates that are available can be found in the [azure-resources repository](https://dev.azure.com/nld-achmea-p01/Azure.Cloud/_git/azure-resources).\
+All rights to be able to read/write to the components are administrated in the [authorizationmatrix](https://achmea.sharepoint.com/sites/SP-14320/Interne%20Documenten/Forms/AllItems.aspx?viewid=3e24fd9d-4996-43cb-8b74-d77148cc3f02&id=%2Fsites%2FSP-14320%2FInterne%20Documenten%2FAutorisationmatrix). 
+
+| Template                            | Type  | Description                                                                                                                                    | Info                                                                                                                                             |
+| ----------------------------------- | ----- | ---------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Microsoft.LoadTestService/loadTests | Bicep | Deploys an Azure Load Testing resource with managed identity, RBAC role assignments, and diagnostic settings. **Microsoft.LoadTestService/loadTests** | [readme](https://dev.azure.com/nld-achmea-p01/Azure.Cloud/_git/azure-resources?path=/modules/Microsoft.LoadTestService/loadTests) |
+
+More information on the service can be found here: [link](https://learn.microsoft.com/en-us/azure/app-testing/load-testing/overview-what-is-azure-load-testing).  
+More information on security and compliance can be found here: [link](https://learn.microsoft.com/en-us/azure/app-testing/load-testing/concept-security). *(Note: Microsoft has not published a dedicated MCSB security baseline page for `Microsoft.LoadTestService/loadTests`.)*  
+
+### 2.1 Inbound authentication methods
+
+| Authentication type                     | Public endpoint | Private endpoint | Authentication type can be disabled at resource level |
+| --------------------------------------- | --------------- | ---------------- | ----------------------------------------------------- |
+| EntraID (user or managedId (UAMI/SAMI)) | yes             | no (*)           | no                                                    |
+| Local authentication / SAS token        | no              | no               | N/A (**)                                              |
+
+(*) Azure Load Testing does not support inbound private endpoints on the resource or its data plane endpoint (`dataPlaneURI`). Private network connectivity is outbound from test engines to tested endpoints via per-test VNet injection (`subnetId` and `publicIPDisabled` in the test configuration).  
+(**) Local authentication is not supported by Azure Load Testing; only EntraID authentication is available.
+
+## 3. Specific component security configurations
+
+| Mandatory Setting | Name                                  | Value                             | Reason                                                                                                     | Template | Azure policyname                                                                                                                                                     | Azure policy description                                                                                                                                         |
+| ----------------- | ------------------------------------- | --------------------------------- | ---------------------------------------------------------------------------------------------------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Yes               | Microsoft.Insights/diagnosticSettings | -                                 | ESA (AU01, AU02, AU04, AU08, IA15) Trustworthy logs.                                                       | Yes      | [resources-diagnostic-settings](https://dev.azure.com/nld-achmea-p01/Azure.Cloud/_git/azure-policies-templates?path=/Policies/Generic/resources-diagnostic-settings) | DeployIfNotExists, deploys diagnosticSettings for all resource types when not present, the destination is set using initiatives.                                 |
+| Yes (when accessing Key Vault / server-side metrics) | identity                              | `SystemAssigned` (or `UserAssigned`) | ESA (AC05, IA09) Passwordless EntraID access to Azure Key Vault for test secrets and client certificates, and to target Azure resources for server-side metrics. | Yes      | -                                                                                                                                                                    | Optional in Bicep template (defaults to `None`; enable `systemAssignedIdentity` or `userAssignedIdentities` when Key Vault secrets or server-side metrics are used). |
+| Yes (for private targets) | Test VNet injection (`subnetId`, `publicIPDisabled`) | `publicIPDisabled: true` + subnet ID | ESA (AC04, AC10, NW13, NW16) Injects test engines into a VNet subnet to test private endpoints without public exposure and forces egress via hub firewall. | No (*)   | -                                                                                                                                                                    | Per-test data-plane setting (YAML / `az load test create --subnet-id ... --disable-public-ip`); tests are not ARM resources and cannot be enforced via Bicep or ARM Policy. |
+| Optional          | encryption (CMK)                      | Microsoft-managed (default) or Key Vault CMK | ESA (DT08) Data at rest is encrypted by default with Microsoft-managed keys; CMK via Key Vault + UAMI is supported if required by data classification. | No       | Azure load testing resource should use customer-managed keys to encrypt data at rest                                                                                 | Built-in Audit/Deny policy available when CMK is mandated. *(Test metrics remain encrypted with Microsoft-managed keys.)*                                        |
+
+(*) In Achmea's ESLZ model, tests are data-plane objects managed by the application team's pipeline (`AzureLoadTest@1` / `az load test`). Requirements for private VNet-injected tests: subnet in same subscription and region (non-delegated, IPv4-only), `Microsoft.Batch` registered on the subscription, `Load Test Contributor` (data-plane role) on the Load Testing resource for the pipeline service principal (which as ESLZ subscription Owner already satisfies the VNet `Network Contributor` or parent role requirement), and hub firewall rules allowing outbound `*.azure.com`, `*.windows.net`, `*.blob.storage.azure.net`, and `*.azurecr.io`.
+
+The policies are set in Azure [policies](https://portal.azure.com/#blade/Microsoft_Azure_Policy/PolicyMenuBlade/Overview).\
+More information on policies can be found here: [link](https://docs.microsoft.com/en-us/azure/governance/policy/overview).\
+The process of monitoring/follow up is described in the operations manual, see: [link](https://dev.azure.com/nld-achmea-p01/Azure.Cloud/_wiki/wikis/Achmea%20Cloud%20Team/269150/Operations-manual?anchor=**5.-policy-violations-report**).  
+
+### 3.1 Trustworthy logs
+
+Via the diagnostic setting initiatives the default set of logs, marked below, is sent to the corresponding destination.  
+If resources exist in the subscription 'gtia001' or in resource groups env or hub the log category data is sent to the Log Analytic Workspace Opi. For other resources the logs are sent to the Log Analytic Workspace 'Sink'.
+
+| Log category                          | Security Long Term storage | Security Sentinel |      LAW OPI       |      LAW SINK      |
+| ------------------------------------- | :------------------------: | :---------------: | :----------------: | :----------------: |
+| OperationLogs (`AzureLoadTestingOperation`) |             -              |         -         | :heavy_check_mark: | :heavy_check_mark: |
+
+*Note: `Microsoft.LoadTestService/loadTests` does not emit Azure Monitor platform metrics; diagnostic settings should configure logs only.*
+
+## 4. Accepted deviations
+
+No Riskletter or RAA has been formally registered yet. The following platform limitations apply and must be evaluated for an RAA/Riskletter if required by the workload's BIV classification:  
+
+- **No inbound Private Endpoints:** Azure Load Testing does not support inbound Private Endpoints on the resource or `dataPlaneURI`. Access to the data plane occurs over HTTPS with mandatory Microsoft EntraID authentication.  
+- **Per-test network configuration not enforceable via ARM / Azure Policy:** Load tests (including `subnetId` and `publicIPDisabled`) are data-plane objects rather than ARM resources. Public vs. private test traffic mode is therefore configured and governed in the application team's pipeline/test configuration rather than enforced by the Bicep module or Azure Policy.  
+
+## 5. Plan-Do-Check-Act
+
+To properly manage the security baseline a PDCA cycle is implemented.  
+**Plan**:  Plan a yearly review of the security baseline document.  
+**Do**:    Create the security baseline document.  
+**Check**: The document will be checked by the accountable owner of the Azure service. Checking of compliancy will be done using Azure Policies.  
+**Act**:   Implement the security controls and CFW measures.  
+
+## 6. CFW Mapping
+
+All information on Risk themes can be found [here](https://achmea.sharepoint.com/sites/SP-15658/SitePages/Control-Framework.aspx).  
+Two themes are applicable for the component:  
+  - Access control  
+  - Cybersecurity  
+
+These ESA items concern standard Azure functionality and are therefore not specified in the paragraphs:  
+AU05, AC07, CM02, CM03, CM04, CM06, DT08, NW14
+
+### 6.1. CFW theme: Access Control
+
+| Control# | Keyword for control | Implementation | ESA#             |
+| -------- | ------------------- | -------------- | ---------------- |
+| 10820    | Authorizationmatrix | IDM            | AC05, AC10       |
+| 12819    | Traceability        | IDM            | AU01, AU04, AU08 |
+| 5108     | IST/SOLL            | IDM            | AU01             |
+| 12821    | NPG accounts        | Policy, IDM    | AU01             |
+
+### 6.2. CFW theme: Cybersecurity
+
+| Control# | Keyword for control | Implementation                                            | ESA#                   |
+| -------- | ------------------- | --------------------------------------------------------- | ---------------------- |
+| 11858    | Security patches    | N/A                                                       |                        |
+| 13710    | FW Rulebase         | VNet injection (NSG / Hub Firewall), pipeline governance  | AC04, AC10, NW13, NW16 |
+| 5111     | Trustworthy logs    | Audit, SIEM                                               | AU08, AU01, AU02, AU04 |
+| 5113     | Password policy     | N/A                                                       |                        |
+| 5131     | AV/Malware          | N/A                                                       |                        |
+| 5133     | Security Baseline   | =This document                                            |                        |
+
+## 7. Threat Model
+
+The following threat model has been created for this component: See [threat model report](./loadtests-tm.htm).  
+
+## 8. ESA - Enterprise Security architecture mapping
+
+For information on the security themes: see the [Achmea Enterprise Security Architecture](https://achmea.sharepoint.com/sites/SP-15648).\
+The ESA items specifically marked for the component can be found in the matrix in Aris: [ESAv4](https://aris.achmeanet.nl/#default/item/c.matrix.Archimate%20Ontwikkel.pnfxIAysEe0cHQoAJwAABA.-1/~AbhbIm1hdHJpeFZpZXdlclJlcG9ydHMiXQ~~).\
+This baseline has been validated against the ESA 4.0.  
+
+| ESA# | Recommended practice | Practice within Achmea | Governance |
+| ---- | -------------------- | ---------------------- | ---------- |
+| [AC04][AC04] | Microsoft recommends using [VNet injection](https://learn.microsoft.com/en-us/azure/app-testing/load-testing/how-to-test-private-endpoint) with `publicIPDisabled: true` to test private endpoints without public exposure. | Inbound Private Endpoints are not supported on `dataPlaneURI` (HTTPS + EntraID). For private target testing, teams inject test engines into a VNet subnet with `publicIPDisabled: true` in their test configuration so traffic stays private and outbound service traffic traverses Achmea's hub firewall. | VNet NSG/Firewall governance, Responsibility of Application Manager |
+| [AC05][AC05] | Microsoft recommends implementing [RBAC](https://docs.microsoft.com/en-us/azure/role-based-access-control/overview) and using managed identities for Key Vault access. | RBAC is used to authorize access using built-in roles (`Load Test Owner`, `Load Test Contributor`, `Load Test Reader`). Developers use a different account than administrators (Developers = AO account, Admin = AD account). Accounts are managed by IDM. Local authentication is not supported; only EntraID authentication is allowed. Managed identity (SAMI/UAMI, opt-in via Bicep template) is used to fetch secrets and client certificates from Key Vault. | Already in platform, Bicep template |
+| [AC06][AC06] | Microsoft recommends implementing [RBAC](https://docs.microsoft.com/en-us/azure/role-based-access-control/overview). | The authorizations are designed based on the "least privilege" and "need to know" policies and approved by architecture. Accounts and authorizations are controlled by [IDM](https://achmea.sharepoint.com/sites/SP-14410/Paginas/default.aspx) and [Authorization Matrix](https://achmea.sharepoint.com/:f:/s/SP-14320/EqJ8c0FTa7JCrkhtefcM3zEBEWc7kwGy_Z8a5q3GzmsGHQ?e=s8GHSq). See also CFW 5108 Soll-Ist, for PIM and RBAC rights. Creating and running tests are data-plane actions requiring `Load Test Contributor` or `Load Test Owner` explicitly even for subscription Owners. | Already in platform, user responsibility, policy, governance via HR/IDM/AD/EntraID |
+| [AC10][AC10] | Microsoft recommends deploying resources and VNet-injected test engines in approved regions and networks. | Resources and VNet-injected test engines are deployed exclusively in Achmea-approved Azure regions (`westeurope` / `northeurope`). Inbound IP filtering on `dataPlaneURI` is not supported. | Azure Policy (Allowed Locations), VNet governance |
+| [AC16][AC16] | There is nothing documented on session control for Azure Load Testing. | Test runs are ephemeral and stateless. Portal session control is handled by Microsoft EntraID / Conditional Access. | Already in platform |
+| [AU01][AU01] | Microsoft gives the possibility to log auditable events to SIEM systems. | Control-plane events are logged in the Activity Log and operational events (`OperationLogs` / `AzureLoadTestingOperation`) are sent via Diagnostic Settings to the destinations specified in chapter 3.1. | Deployed and monitored through policies and Bicep template |
+| [AU02][AU02] | Microsoft gives the possibility to log auditable events to SIEM systems. | Activity Logs and `OperationLogs` are sent to central protected Log Analytics Workspaces specified in chapter 3.1. | Deployed and monitored through policies |
+| [AU04][AU04] | Microsoft gives the possibility to log auditable events to SIEM systems. | Activity Logs and `OperationLogs` are sent to the destinations specified in chapter 3.1 for monitoring and analysis. | Deployed and monitored through policies |
+| [AU08][AU08] | Microsoft gives the possibility to log auditable events to SIEM systems. | `OperationLogs` captures test creation, updates, and test run execution events alongside Activity Logs. | Deployed and monitored through policies |
+| [CP11][CP11] | Responsibility of the customer. | There is no built-in backup and restore for Azure Load Testing. Test definitions, scripts (JMeter/Locust), and Bicep templates are version-controlled in Azure DevOps Git repositories. Recovery is the responsibility of the Application Manager. | Responsibility of Application Manager |
+| [DT07][DT07] | Microsoft enforces HTTPS/TLS for all control-plane and data-plane endpoints. | Data in transit to and from `dataPlaneURI` is encrypted with HTTPS/TLS. It is not possible to configure a minimum TLS version on the Load Testing resource; enforcing TLS 1.2+ on target applications under test is the responsibility of the Application Manager. | Already in platform, Responsibility of Application Manager |
+| [DT08][DT08] | All test scripts, configuration files, and parameters stored by Azure Load Testing are encrypted at rest with Microsoft-managed keys, with optional [Customer-Managed Keys (CMK)](https://learn.microsoft.com/en-us/azure/app-testing/load-testing/how-to-use-customer-managed-keys). | Data at rest is encrypted by default with Microsoft-managed keys. CMK via Azure Key Vault and UAMI is supported when required by data classification (note: test metrics remain encrypted with Microsoft-managed keys). | Already in platform |
+| [DT09][DT09] | Use synthetic test data and retrieve test credentials securely from Azure Key Vault via managed identity. | Test workloads must not use production PII. Secrets, API tokens, and client certificates must be stored in Azure Key Vault and fetched at runtime via managed identity rather than hardcoded in test scripts. | Responsibility of Application Manager |
+| [IA09][IA09] | Microsoft recommends implementing [RBAC](https://docs.microsoft.com/en-us/azure/role-based-access-control/overview) and managed identities. | Identity management is managed with IDM. Personal account (AA, AO, AD) membership to WindowsAD security groups, which are synced to EntraID and authorized to the resource with Azure RBAC/IAM, is controlled by the SAP IDM system. Local authentication is not supported; only EntraID authentication is allowed. Managed identity (SAMI/UAMI) is supported in the Bicep template and required when accessing Azure Key Vault secrets or server-side metrics. | Already in platform, Bicep template |
+| [IA15][IA15] | Microsoft gives the possibility to log auditable events to SIEM systems. | All control-plane and test operational events are logged in the Activity Log and `OperationLogs`, sent to destinations specified in chapter 3.1. | Bicep template and policy ([resources-diagnostic-settings-to-arcsight-report](https://nld-achmea-p01.visualstudio.com/Azure.Cloud/_git/azure-policies-templates?path=/Policies/Generic/resources-diagnostic-settings-to-arcsight-report)) |
+| [NW13][NW13] | Microsoft recommends using VNet injection with `publicIPDisabled: true` and NSG/firewall rules for private load tests. | Inbound IP restrictions on `dataPlaneURI` are not supported. For private tests, VNet injection with `publicIPDisabled: true` ensures no temporary public IPs are created and outbound traffic traverses NSGs and the hub firewall (allowing only required Load Testing FQDNs). | VNet NSG/Firewall governance, Responsibility of Application Manager |
+| [NW16][NW16] | Microsoft recommends isolating private test engines in a dedicated non-delegated IPv4 subnet in the same subscription and region. | Private load tests inject engines into a dedicated, non-delegated, IPv4-only subnet within the ESLZ subscription's VNet in the same region as the Load Testing resource. | VNet design governance, Responsibility of Application Manager |
+| [SA11][SA11] | Responsibility of the customer, but Rules of Engagement of Microsoft need to be followed. | It is the Application Manager's responsibility to validate test scripts and ensure load tests target only authorized applications in accordance with Microsoft's Rules of Engagement. | Responsibility of Application Manager |
+| [SA12][SA12] | Responsibility of the customer, but Rules of Engagement of Microsoft need to be followed. | It is the Application Manager's responsibility to maintain and scan test dependencies (JMeter plugins, Locust packages) for vulnerabilities. | Responsibility of Application Manager |
+
+
+[AC01]: ../../ESA-itemlist.md#ac01---access-enforcement-user
+[AC02]: ../../ESA-itemlist.md#ac02---access-enforcement-system-and-application
+[AC03]: ../../ESA-itemlist.md#ac03---user-authorization
+[AC04]: ../../ESA-itemlist.md#ac04---information-flow-enforcement
+[AC05]: ../../ESA-itemlist.md#ac05---separation-of-duties
+[AC06]: ../../ESA-itemlist.md#ac06---least-privilege
+[AC07]: ../../ESA-itemlist.md#ac07---hardening-the-operating-system-and-network
+[AC08]: ../../ESA-itemlist.md#ac08---enrollment-process
+[AC09]: ../../ESA-itemlist.md#ac09---access-to-development-and-source-code
+[AC10]: ../../ESA-itemlist.md#ac10---identify-the-location-of-computing-devices-in-use
+[AC11]: ../../ESA-itemlist.md#ac11---special-privileges-&-utilities
+[AC12]: ../../ESA-itemlist.md#ac12---terminating-access
+[AC13]: ../../ESA-itemlist.md#ac13---unsuccessful-login-attempts
+[AC14]: ../../ESA-itemlist.md#ac14---system-use-notification
+[AC15]: ../../ESA-itemlist.md#ac15---previous-logon-notification
+[AC16]: ../../ESA-itemlist.md#ac16---session-control
+[AC17]: ../../ESA-itemlist.md#ac17---remote-access
+[AC18]: ../../ESA-itemlist.md#ac18---access-control-for-portable-and-mobile-devices
+[AC19]: ../../ESA-itemlist.md#ac19---use-of-encryption-as-access-enforcement
+[AC20]: ../../ESA-itemlist.md#ac20---accessing-specific-tooling
+[AC21]: ../../ESA-itemlist.md#ac21---portable-media-control
+[AC22]: ../../ESA-itemlist.md#ac22---access-contractors-&-suppliers
+[AT01]: ../../ESA-itemlist.md#at01---security-awareness
+[AT02]: ../../ESA-itemlist.md#at02---security-training
+[AT03]: ../../ESA-itemlist.md#at03---special-awareness-using-cryptographic-keys
+[AT04]: ../../ESA-itemlist.md#at04---secure-application-development-training
+[AT05]: ../../ESA-itemlist.md#at05---clean-desk-policy
+[AT06]: ../../ESA-itemlist.md#at06---security-policy
+[AT07]: ../../ESA-itemlist.md#at07---audit-record-retention
+[AU01]: ../../ESA-itemlist.md#au01---auditable-events
+[AU02]: ../../ESA-itemlist.md#au02---protection-of-audit-records
+[AU03]: ../../ESA-itemlist.md#au03---audit-storage-capacity-and-availability
+[AU04]: ../../ESA-itemlist.md#au04---automated-audit-monitoring,-analysis,-and-reporting
+[AU05]: ../../ESA-itemlist.md#au05---time-stamps
+[AU07]: ../../ESA-itemlist.md#au07---audit-record-retention
+[AU08]: ../../ESA-itemlist.md#au08---event-logging-&-monitoring-and-content
+[AU09]: ../../ESA-itemlist.md#au09---monitoring-applications,-systems-and-network-devices
+[AU10]: ../../ESA-itemlist.md#au10---forensic-investigation-&-readiness
+[AU11]: ../../ESA-itemlist.md#au11---logging-&-monitoring-network-activity
+[AU12]: ../../ESA-itemlist.md#au12---intrusion-detection-and-prevention
+[CA01]: ../../ESA-itemlist.md#ca01---use-of-cryptography
+[CA02]: ../../ESA-itemlist.md#ca02---encryption-wireless
+[CA03]: ../../ESA-itemlist.md#ca03---device-encryption
+[CA04]: ../../ESA-itemlist.md#ca04---cryptographic-protection
+[CA05]: ../../ESA-itemlist.md#ca05---crypto-key-length-and-algorithms
+[CA06]: ../../ESA-itemlist.md#ca06---information-leakage-protection
+[CA07]: ../../ESA-itemlist.md#ca07---information-leakage-protection-procedures
+[CA08]: ../../ESA-itemlist.md#ca08---information-leakage-protection-enforcement
+[CA09]: ../../ESA-itemlist.md#ca09---rights-management
+[CA10]: ../../ESA-itemlist.md#ca10---public-key-infrastructure-certificates
+[CA11]: ../../ESA-itemlist.md#ca11---certificate-authority-&-crypto-management
+[CA12]: ../../ESA-itemlist.md#ca12---certificate-lifecycle
+[CA13]: ../../ESA-itemlist.md#ca13---certificate-separation-practises
+[CA14]: ../../ESA-itemlist.md#ca14---certificate-infrastructure-or-pki-protection
+[CA15]: ../../ESA-itemlist.md#ca15---procedures-public-key-infrastructure-certificates
+[CA16]: ../../ESA-itemlist.md#ca16---pki-integration
+[CA17]: ../../ESA-itemlist.md#ca17---certificate-practise-statement-(cps)
+[CA18]: ../../ESA-itemlist.md#ca18---code-signing
+[CA19]: ../../ESA-itemlist.md#ca19---crypto-standards-and-protocols
+[CA20]: ../../ESA-itemlist.md#ca20---hashing-functions
+[CA21]: ../../ESA-itemlist.md#ca21---data-transport-encryption-and-de-cryption
+[CA22]: ../../ESA-itemlist.md#ca22---digitally-signing
+[CM01]: ../../ESA-itemlist.md#cm01---application-partitioning
+[CM02]: ../../ESA-itemlist.md#cm02---patch-management
+[CM03]: ../../ESA-itemlist.md#cm03---critical-patching-and-emergency-fixes
+[CM04]: ../../ESA-itemlist.md#cm04---secure-by-default
+[CM05]: ../../ESA-itemlist.md#cm05---information-system-component-inventory-&-monitoring
+[CM06]: ../../ESA-itemlist.md#cm06---fail-secure
+[CP01]: ../../ESA-itemlist.md#cp01---contingency-planning-policy-and-procedures
+[CP02]: ../../ESA-itemlist.md#cp02---contingency-plan
+[CP03]: ../../ESA-itemlist.md#cp03---contingency-training
+[CP04]: ../../ESA-itemlist.md#cp04---alternate-storage-site
+[CP05]: ../../ESA-itemlist.md#cp05---alternate-processing-site
+[CP06]: ../../ESA-itemlist.md#cp06---telecommunications-services
+[CP07]: ../../ESA-itemlist.md#cp07---information-system-backup
+[CP08]: ../../ESA-itemlist.md#cp08---protection-of-backups-in-transit
+[CP09]: ../../ESA-itemlist.md#cp09---information-system-recovery-and-reconstitution
+[CP10]: ../../ESA-itemlist.md#cp10---protection-and-cp-certificate-authority
+[CP11]: ../../ESA-itemlist.md#cp11---recovery-testing
+[CP12]: ../../ESA-itemlist.md#cp12---capacity-planning
+[CP13]: ../../ESA-itemlist.md#cp13---security-breaches
+[CP14]: ../../ESA-itemlist.md#cp14---reporting-(security)-incidents
+[CP15]: ../../ESA-itemlist.md#cp15---handling-(security)-incidents
+[CP16]: ../../ESA-itemlist.md#cp16---direct-reporting-security-incidents
+[CP17]: ../../ESA-itemlist.md#cp17---responsible-disclosure
+[DT01]: ../../ESA-itemlist.md#dt01---storage-security
+[DT02]: ../../ESA-itemlist.md#dt02---network-storage-systems
+[DT03]: ../../ESA-itemlist.md#dt03---destroy-data-securely
+[DT04]: ../../ESA-itemlist.md#dt04---database-protection
+[DT05]: ../../ESA-itemlist.md#dt05---media-access-control
+[DT06]: ../../ESA-itemlist.md#dt06---data-classification
+[DT07]: ../../ESA-itemlist.md#dt07---data-protection-and-encryption-in-transit
+[DT08]: ../../ESA-itemlist.md#dt08---data-protection-and-encryption-at-rest
+[DT09]: ../../ESA-itemlist.md#dt09---data-minimalization
+[DT10]: ../../ESA-itemlist.md#dt10---data-anonymization
+[DT11]: ../../ESA-itemlist.md#dt11---media-or-data-protection-policy
+[DT12]: ../../ESA-itemlist.md#dt12---media-labeling
+[DT13]: ../../ESA-itemlist.md#dt13---media-storage
+[DT14]: ../../ESA-itemlist.md#dt14---media-transport
+[DT15]: ../../ESA-itemlist.md#dt15---media-sanitization-and-disposal
+[DT16]: ../../ESA-itemlist.md#dt16---exchange-of-information
+[IA01]: ../../ESA-itemlist.md#ia01---permitted-actions-without-identification-or-authentication
+[IA02]: ../../ESA-itemlist.md#ia02---user-identification-and-authentication
+[IA03]: ../../ESA-itemlist.md#ia03---authentication-standard
+[IA04]: ../../ESA-itemlist.md#ia04---authentication:-strong
+[IA05]: ../../ESA-itemlist.md#ia05---authentication:-biometric-(not-yet-applied)
+[IA06]: ../../ESA-itemlist.md#ia06---device-identification-and-authentication-(standard)
+[IA07]: ../../ESA-itemlist.md#ia07---device-identification-and-authentication-(strong)
+[IA08]: ../../ESA-itemlist.md#ia08---identifier-management
+[IA09]: ../../ESA-itemlist.md#ia09---identity-and-access-management
+[IA10]: ../../ESA-itemlist.md#ia10---reduced-sign-on-process
+[IA11]: ../../ESA-itemlist.md#ia11---provisioning
+[IA12]: ../../ESA-itemlist.md#ia12---authenticator-management
+[IA13]: ../../ESA-itemlist.md#ia13---authenticator-feedback
+[IA14]: ../../ESA-itemlist.md#ia14---cryptographic-module-authentication
+[IA15]: ../../ESA-itemlist.md#ia15---non-repudiation-(authenticity-and-integrity)
+[IA16]: ../../ESA-itemlist.md#ia16---password-policy
+[MA01]: ../../ESA-itemlist.md#ma01---controlled-maintenance
+[MA02]: ../../ESA-itemlist.md#ma02---maintenance-tools
+[MA03]: ../../ESA-itemlist.md#ma03---remote-maintenance
+[NW01]: ../../ESA-itemlist.md#nw01---networking-security
+[NW02]: ../../ESA-itemlist.md#nw02---routing-configuration
+[NW03]: ../../ESA-itemlist.md#nw03---external-network-connections
+[NW04]: ../../ESA-itemlist.md#nw04---networking-protocols
+[NW05]: ../../ESA-itemlist.md#nw05---network-shielding
+[NW06]: ../../ESA-itemlist.md#nw06---dial-up-security
+[NW07]: ../../ESA-itemlist.md#nw07---wireless-access-control-&-management
+[NW08]: ../../ESA-itemlist.md#nw08---wireless-access-restriction
+[NW09]: ../../ESA-itemlist.md#nw09---guest-networking
+[NW10]: ../../ESA-itemlist.md#nw10---restricting-network-connections
+[NW11]: ../../ESA-itemlist.md#nw11---telephony-security
+[NW12]: ../../ESA-itemlist.md#nw12---application-and-network-based-firewall
+[NW13]: ../../ESA-itemlist.md#nw13---host-based-firewall
+[NW14]: ../../ESA-itemlist.md#nw14---time-synchronisation
+[NW15]: ../../ESA-itemlist.md#nw15---proxy-service
+[NW16]: ../../ESA-itemlist.md#nw16---network-segregation
+[NW17]: ../../ESA-itemlist.md#nw17---reverse-proxy-service
+[NW18]: ../../ESA-itemlist.md#nw18---web-access-and-content-screening
+[NW19]: ../../ESA-itemlist.md#nw19---voice-over-ip
+[NW20]: ../../ESA-itemlist.md#nw20---network-review
+[NW21]: ../../ESA-itemlist.md#nw21---(network)-load-balancing
+[NW22]: ../../ESA-itemlist.md#nw22---network-documentation
+[PE01]: ../../ESA-itemlist.md#pe01---physical-access-authorizations
+[PE02]: ../../ESA-itemlist.md#pe02---physical-access-control-and-protection
+[PE03]: ../../ESA-itemlist.md#pe03---monitoring-physical-access
+[PE04]: ../../ESA-itemlist.md#pe04---visitor-control
+[PE05]: ../../ESA-itemlist.md#pe05---visitor-access-records
+[PE06]: ../../ESA-itemlist.md#pe06---physical-information-leakage-protection
+[PE07]: ../../ESA-itemlist.md#pe07---physical-network-protection
+[PE08]: ../../ESA-itemlist.md#pe08---physical-protection-(computing)
+[PE09]: ../../ESA-itemlist.md#pe09---critical-facilities
+[PE10]: ../../ESA-itemlist.md#pe10---emergency-power
+[PS01]: ../../ESA-itemlist.md#ps01---personnel-screening
+[PS02]: ../../ESA-itemlist.md#ps02---rules-of-behaviour-&-security-policy
+[PS03]: ../../ESA-itemlist.md#ps03---personnel-termination
+[PS04]: ../../ESA-itemlist.md#ps04---personnel-transfer
+[PS05]: ../../ESA-itemlist.md#ps05---access-agreements
+[PS06]: ../../ESA-itemlist.md#ps06---third-party-personnel-security
+[PS07]: ../../ESA-itemlist.md#ps07---personnel-sanctions
+[PS08]: ../../ESA-itemlist.md#ps08---returning-assets-of-achmea
+[PS09]: ../../ESA-itemlist.md#ps09---personnel-and-contracts
+[PS10]: ../../ESA-itemlist.md#ps10---protecting-assets-of-achmea
+[SA01]: ../../ESA-itemlist.md#sa01---web-application-protection
+[SA02]: ../../ESA-itemlist.md#sa02---web-content-protection
+[SA03]: ../../ESA-itemlist.md#sa03---software-usage-restrictions
+[SA04]: ../../ESA-itemlist.md#sa04---workstations-(traditional)
+[SA05]: ../../ESA-itemlist.md#sa05---mobile-devices
+[SA06]: ../../ESA-itemlist.md#sa06---unmanaged-devices-regulations
+[SA07]: ../../ESA-itemlist.md#sa07---unmanaged-devices-access
+[SA08]: ../../ESA-itemlist.md#sa08---user-installed-software
+[SA09]: ../../ESA-itemlist.md#sa09---security-engineering-principles
+[SA10]: ../../ESA-itemlist.md#sa10---external-information-system-security
+[SA11]: ../../ESA-itemlist.md#sa11---security-testing
+[SA12]: ../../ESA-itemlist.md#sa12---vulnerability-scanning
+[SA13]: ../../ESA-itemlist.md#sa13---separation-of-functionality
+[SA14]: ../../ESA-itemlist.md#sa14---promotion-criteria
+[SA15]: ../../ESA-itemlist.md#sa15---development-infrastructure-separation
+[SA16]: ../../ESA-itemlist.md#sa16---secure-application-development-and-system-design
+[SA17]: ../../ESA-itemlist.md#sa17---developer-configuration-management
+[SA18]: ../../ESA-itemlist.md#sa18---code-escrow
+[SA19]: ../../ESA-itemlist.md#sa19---security-agreements
+[SA20]: ../../ESA-itemlist.md#sa20---controlled-changes
+[SA21]: ../../ESA-itemlist.md#sa21---zero-footprint-&-wipe
+[SC01]: ../../ESA-itemlist.md#sc01---application-partitioning
+[SC02]: ../../ESA-itemlist.md#sc02---restricting-system-services,-settings-and-utilities
+[SC03]: ../../ESA-itemlist.md#sc03---restricting-system-accounts
+[SC04]: ../../ESA-itemlist.md#sc04---system-documentation
+[SC05]: ../../ESA-itemlist.md#sc05---office-printing-&-output-security
+[SC06]: ../../ESA-itemlist.md#sc06---virtual-system-protection
+[SC07]: ../../ESA-itemlist.md#sc07---security-function-isolation
+[SC08]: ../../ESA-itemlist.md#sc08---internal-information-protection
+[SC09]: ../../ESA-itemlist.md#sc09---information-remnance
+[SC10]: ../../ESA-itemlist.md#sc10---(distributed)-denial-of-service-protection
+[SC11]: ../../ESA-itemlist.md#sc11---resource-priority
+[SC12]: ../../ESA-itemlist.md#sc12---boundary-protection
+[SC13]: ../../ESA-itemlist.md#sc13---transmission-integrity
+[SC14]: ../../ESA-itemlist.md#sc14---transmission-confidentiality
+[SC15]: ../../ESA-itemlist.md#sc15---network-disconnect
+[SC16]: ../../ESA-itemlist.md#sc16---trusted-path
+[SC17]: ../../ESA-itemlist.md#sc17---collaborative-computing
+[SC18]: ../../ESA-itemlist.md#sc18---secure-name-/-address-resolution-service
+[SC19]: ../../ESA-itemlist.md#sc19---session-authenticity
+[SC20]: ../../ESA-itemlist.md#sc20---installation-authenticity-and-integrity
+[SC21]: ../../ESA-itemlist.md#sc21---electronic-messaging-protection-and-routing
+[SC22]: ../../ESA-itemlist.md#sc22---file-upload
+[SI01]: ../../ESA-itemlist.md#si01---spam-&-malicious-code-protection
+[SI02]: ../../ESA-itemlist.md#si02---information-system-monitoring-tools-and-techniques
+[SI03]: ../../ESA-itemlist.md#si03---hypervisor-or-virtual-environment-protection
+[SI04]: ../../ESA-itemlist.md#si04---software-and-information-integrity
+[SI05]: ../../ESA-itemlist.md#si05---information-input-restrictions
+[SI06]: ../../ESA-itemlist.md#si06---information-integrity
+[SI07]: ../../ESA-itemlist.md#si07---information-accuracy,-completeness,-validity,-and-authenticity
+[SI08]: ../../ESA-itemlist.md#si08---error-handling
+[SI09]: ../../ESA-itemlist.md#si09---information-output-handling-and-retention
+[SI10]: ../../ESA-itemlist.md#si10---vulnerability-scanning
+[SM01]: ../../ESA-itemlist.md#sm01---offering
+[SM02]: ../../ESA-itemlist.md#sm02---evaluating-contractors-&-suppliers
+[SM03]: ../../ESA-itemlist.md#sm03---subcontractors
+[SM04]: ../../ESA-itemlist.md#sm04---acquisition,-development-and-maintenance

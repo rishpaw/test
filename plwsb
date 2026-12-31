@@ -1,0 +1,375 @@
+# Azure Playwright Workspaces
+
+Security baseline
+
+[[_TOC_]]
+
+## 1. Management summary
+
+To comply with Achmea Enterprise Security Architecture (ESA) requirements this security baseline is implemented.  
+To stay in control of these measures the control framework is checked and a mapping is added in this baseline.  
+  
+Azure Playwright Workspaces (`Microsoft.LoadTestService/playwrightWorkspaces`, preview API `2026-11-10-preview`) is a fully managed service providing cloud-hosted Playwright browsers for running parallel end-to-end web tests and automated browser sessions, with EntraID authentication, regional data residency control, VNet subnet injection, corporate browser proxy support, optional customer-owned storage for artifacts and profiles, and Web Bot Auth.  
+  
+More information of the control framework can be found here: [CFW](https://achmea.sharepoint.com/sites/SP-15658/SitePages/Control-Framework.aspx).\
+More information on the enterprise security architecture can be found here: [ESA](https://achmea.sharepoint.com/sites/SP-15648).\
+Service ownership: Azure Cloud Team.
+Last review and date: See History.
+
+## 2. Generic component information
+
+This Security Baseline is created for the use of Playwright Workspaces (`Microsoft.LoadTestService/playwrightWorkspaces`, assuming preview API `2026-11-10-preview`) in the Achmea Azure Foundation environment.  
+
+All Azure components are created by the use of ARM or Bicep templates which are deployed by an Azure DevOps pipeline.\
+The ARM templates that are available can be found in the [Cloud Catalog](https://dev.azure.com/nld-achmea-p01/Azure.Cloud/_git/azure-arm-templates?path=%2Fcomponents%2Freadme.md&version=GBmain).\
+The Bicep templates that are available can be found in the [azure-resources repository](https://dev.azure.com/nld-achmea-p01/Azure.Cloud/_git/azure-resources).\
+All rights to be able to read/write to the components are administrated in the [authorizationmatrix](https://achmea.sharepoint.com/sites/SP-14320/Interne%20Documenten/Forms/AllItems.aspx?viewid=3e24fd9d-4996-43cb-8b74-d77148cc3f02&id=%2Fsites%2FSP-14320%2FInterne%20Documenten%2FAutorisationmatrix). 
+
+| Template                                       | Type  | Description                                                                                                                                                                                                                                                                                                 | Info                                                                                                                                         |
+| ---------------------------------------------- | ----- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| Microsoft.LoadTestService/playwrightWorkspaces | Bicep | Deploys a Playwright Workspace (preview API `2026-11-10-preview`) with disabled local authentication, data residency enforcement, managed identity, optional VNet subnet injection, browser proxy, BYO storage, Web Bot Auth, and RBAC role assignments. **Microsoft.LoadTestService/playwrightWorkspaces** | [readme](https://dev.azure.com/nld-achmea-p01/Azure.Cloud/_git/azure-resources?path=/modules/Microsoft.LoadTestService/playwrightWorkspaces) |
+
+More information on the service can be found here: [link](https://learn.microsoft.com/en-us/azure/app-testing/playwright-workspaces/overview-what-is-microsoft-playwright-workspaces).  
+More information on security and compliance can be found here: [link](https://learn.microsoft.com/en-us/azure/app-testing/playwright-workspaces/concept-manage-workspace-access). *(Note: Microsoft has not published a dedicated MCSB security baseline page for `Microsoft.LoadTestService/playwrightWorkspaces`.)*  
+
+### 2.1 Inbound authentication methods
+
+| Authentication type                     | Public endpoint | Private endpoint | Authentication type can be disabled at resource level |
+| --------------------------------------- | --------------- | ---------------- | ----------------------------------------------------- |
+| EntraID (user or managedId (UAMI/SAMI)) | yes             | no (*)           | no                                                    |
+| Service access token (`localAuth`) (**) | yes             | no (*)           | yes                                                   |
+
+(*) Playwright Workspaces does not support inbound private endpoints on the resource or data plane endpoint (`dataplaneUri`). Private network connectivity to tested applications is outbound from cloud-hosted browsers via VNet subnet injection (`subnetId`) or via the client runner (`exposeNetwork`).  
+(**) Local authentication is disabled (`localAuth = 'Disabled'`), so only EntraID authentication is allowed.
+
+## 3. Specific component security configurations
+
+| Mandatory Setting                             | Name                                | Value                                                              | Reason                                                                                                                                                                                                                                              | Template | Azure policyname | Azure policy description                                                                                                                                                                                                        |
+| --------------------------------------------- | ----------------------------------- | ------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Yes                                           | localAuth                           | Disabled                                                           | ESA (AC05, IA09) Only EntraID authentication is allowed; disables long-lived service access tokens.                                                                                                                                                 | Yes      | -                | No built-in Azure Policy available; enforced via Bicep template (custom Audit/Deny policy recommended).                                                                                                                         |
+| Yes                                           | regionalAffinity                    | Disabled                                                           | ESA (AC10, DT09) Data residency: forces client workers to connect only to cloud-hosted browsers in the workspace's Azure region instead of the geographically closest region.                                                                       | Yes      | -                | No built-in Azure Policy available; enforced via Bicep template (custom Audit/Deny policy recommended).                                                                                                                         |
+| Yes (default)                                 | browserProfile                      | Disabled                                                           | ESA (AC05, AC16, DT09) Prevents persistent storage and cross-session reuse of browser cookies and authenticated session tokens unless explicitly required and isolated per workspace.                                                               | Yes      | -                | Preview API (`2026-11-10-preview`) property; disabled by default (service default / Bicep template).                                                                                                                            |
+| Yes (default)                                 | reporting & sessionArtifacts        | Disabled                                                           | ESA (AC04, DT09, NW13) Prevents unintentional persistence of screenshots, DOM snapshots, and network traffic (potential PII/tokens) and avoids requiring a linked Storage Account with public network access enabled.                               | Yes      | -                | Preview API (`2026-11-10-preview`) property; disabled by default (service default / Bicep template). See section 4 for BYOS public-endpoint limitation.                                                                         |
+| Yes (when BYOS enabled)                       | storageUri & storageIdentity        | `<storageUri>` + `SystemAssigned` or `UserAssigned`                | ESA (AC05, IA09, DT08) Enforces EntraID managed identity (`Storage Blob Data Contributor`) instead of storage keys or SAS tokens when writing artifacts or profiles to customer-owned storage.                                                      | Yes      | -                | Preview API (`2026-11-10-preview`) property; requires `identity` on the workspace (`storageIdentity` is automatically derived from workspace managed identity in the Bicep template when `storageUri` is specified).             |
+| Yes (default)                                 | browserProxy                        | Disabled *(or Enabled with corporate proxy + Key Vault)*           | ESA (AC04, NW15) Disabled by default to prevent unmanaged proxy routing. When enabled for regulated egress, routes browser traffic through corporate proxy pools with credentials stored in Azure Key Vault via managed identity.                   | Yes      | -                | Preview API (`2026-11-10-preview`) property; defaults to `Disabled` in Bicep template.                                                                                                                                          |
+| Yes (default)                                 | webBotAuth (`status`, `signingKey`) | `status: Disabled` *(or `Enabled` with `signingKey: 'Workspace'`)* | ESA (CA22, IA09) Disabled by default. When enabled for external WAF/bot-management verification, customer-dedicated `Workspace` signing keys must be used instead of shared Microsoft-managed keys to preserve organizational identity attribution. | Yes      | -                | Preview API (`2026-11-10-preview`) property; omitted (disabled by default) in Bicep template unless explicitly configured.                                                                                                      |
+| Yes (for private targets)                     | subnetId                            | `<subnetResourceId>`                                               | ESA (AC04, AC10, NW13, NW16) Injects the workspace into a delegated VNet subnet (`Microsoft.App/environments`, min `/27`, same region) so cloud browsers reach private apps without public exposure. Immutable after creation.                      | Yes      | -                | Preview API (`2026-11-10-preview`) property. Requires `Microsoft.App` registered on the subscription and the `Achmea VirtualNetwork Subnet Join` role (`b26c1a36-3523-4716-9322-041ba9f8883e`) on the VNet for `CloudNativeTesting DP` (`847bd4c1-7486-4241-a783-f9bda69241c1`). |
+| Yes (when accessing KV/Storage)               | identity                            | `SystemAssigned` / `UserAssigned`                                  | ESA (AC05, IA09) Passwordless EntraID access to Azure Key Vault (proxy credentials, server-side secrets) and linked Azure Storage accounts.                                                                                                         | Yes      | -                | Preview API (`2026-11-10-preview`) property; defaults to `None` unless Key Vault or BYO Storage features are enabled.                                                                                                           |
+
+The policies are set in Azure [policies](https://portal.azure.com/#blade/Microsoft_Azure_Policy/PolicyMenuBlade/Overview).\
+More information on policies can be found here: [link](https://docs.microsoft.com/en-us/azure/governance/policy/overview).\
+The process of monitoring/follow up is described in the operations manual, see: [link](https://dev.azure.com/nld-achmea-p01/Azure.Cloud/_wiki/wikis/Achmea%20Cloud%20Team/269150/Operations-manual?anchor=**5.-policy-violations-report**).  
+
+### 3.1 Trustworthy logs
+
+`Microsoft.LoadTestService/playwrightWorkspaces` does not currently support Azure Monitor diagnostic settings (`Microsoft.Insights/diagnosticSettings`). Control-plane operations are captured via the Azure Resource Manager Activity Log and sent to the corresponding destination via platform initiatives.  
+If resources exist in the subscription 'gtia001' or in resource groups env or hub the log data is sent to the Log Analytic Workspace Opi. For other resources the logs are sent to the Log Analytic Workspace 'Sink'.
+
+| Log category                          | Security Long Term storage | Security Sentinel |      LAW OPI       |      LAW SINK      |
+| ------------------------------------- | :------------------------: | :---------------: | :----------------: | :----------------: |
+| Activity log (Azure Resource Manager) |             -              |         -         | :heavy_check_mark: | :heavy_check_mark: |
+
+*Note: Optional data-plane browser artifacts (`reporting` / `sessionArtifacts`) are not Azure Monitor logs; when enabled they are written to a customer-owned Azure Storage account (`storageUri`).*
+
+## 4. Accepted deviations
+
+No Riskletter or RAA has been formally registered yet. The following platform, tenant, and preview limitations apply and must be evaluated for an RAA/Riskletter before production use:  
+
+- **No inbound Private Endpoints:** Playwright Workspaces does not support inbound Private Endpoints on `dataplaneUri`. Access occurs over HTTPS with mandatory Microsoft EntraID authentication (`localAuth = 'Disabled'`).  
+- **No Azure Monitor diagnostic settings:** `Microsoft.LoadTestService/playwrightWorkspaces` does not support `Microsoft.Insights/diagnosticSettings`; only Azure Activity Logs are emitted to central logging.  
+- **`Microsoft.App` RP prerequisite for `subnetId` VNet injection:** `subnetId` requires a subnet delegated to `Microsoft.App/environments` and `Microsoft.App` registered on the target subscription (with `Achmea VirtualNetwork Subnet Join` granted to `CloudNativeTesting DP`). In subscriptions where `Microsoft.App` is not registered, testing internal apps requires client-side `exposeNetwork` via a pipeline agent running inside the target VNet.  
+- **Public network endpoint requirement for BYO Storage:** Enabling `reporting`, `sessionArtifacts`, or `browserProfile` with `storageUri` currently requires the linked Azure Storage account to allow public network endpoint access (private-only storage endpoints are not supported). All three properties therefore default to `Disabled`; enabling them requires an approved deviation/RAA on the linked Storage Account until Microsoft supports private storage connectivity.  
+- **Preview API lifecycle:** This baseline assumes preview API `2026-11-10-preview`. Schema properties, defaults, and security controls must be re-validated during LCM once promoted to General Availability (GA).  
+
+## 5. Plan-Do-Check-Act
+
+To properly manage the security baseline a PDCA cycle is implemented.  
+**Plan**:  Plan a yearly review of the security baseline document.  
+**Do**:    Create the security baseline document.  
+**Check**: The document will be checked by the accountable owner of the Azure service. Checking of compliancy will be done using Azure Policies.  
+**Act**:   Implement the security controls and CFW measures.  
+
+## 6. CFW Mapping
+
+All information on Risk themes can be found [here](https://achmea.sharepoint.com/sites/SP-15658/SitePages/Control-Framework.aspx).  
+Two themes are applicable for the component:  
+  - Access control  
+  - Cybersecurity  
+
+These ESA items concern standard Azure functionality and are therefore not specified in the paragraphs:  
+AU05, AC07, CM02, CM03, CM04, CM06, DT08, NW14
+
+### 6.1. CFW theme: Access Control
+
+| Control# | Keyword for control | Implementation | ESA#             |
+| -------- | ------------------- | -------------- | ---------------- |
+| 10820    | Authorizationmatrix | IDM            | AC05, AC10       |
+| 12819    | Traceability        | IDM            | AU01, AU04, AU08 |
+| 5108     | IST/SOLL            | IDM            | AU01             |
+| 12821    | NPG accounts        | Policy, IDM    | AU01             |
+
+### 6.2. CFW theme: Cybersecurity
+
+| Control# | Keyword for control | Implementation                                                       | ESA#                         |
+| -------- | ------------------- | -------------------------------------------------------------------- | ---------------------------- |
+| 11858    | Security patches    | N/A                                                                  |                              |
+| 13710    | FW Rulebase         | VNet injection (`subnetId`), optional `browserProxy`, Bicep template | AC04, AC10, NW13, NW15, NW16 |
+| 5111     | Trustworthy logs    | Audit (Activity Log only; see section 4)                             | AU08, AU01, AU02, AU04       |
+| 5113     | Password policy     | N/A                                                                  |                              |
+| 5131     | AV/Malware          | N/A                                                                  |                              |
+| 5133     | Security Baseline   | =This document                                                       |                              |
+
+## 7. Threat Model
+
+The following threat model has been created for this component: See [threat model report](./playwrightworkspaces-tm.htm).  
+
+## 8. ESA - Enterprise Security architecture mapping
+
+For information on the security themes: see the [Achmea Enterprise Security Architecture](https://achmea.sharepoint.com/sites/SP-15648).\
+The ESA items specifically marked for the component can be found in the matrix in Aris: [ESAv4](https://aris.achmeanet.nl/#default/item/c.matrix.Archimate%20Ontwikkel.pnfxIAysEe0cHQoAJwAABA.-1/~AbhbIm1hdHJpeFZpZXdlclJlcG9ydHMiXQ~~).\
+This baseline has been validated against the ESA 4.0.  
+
+| ESA#         | Recommended practice                                                                                                                                                                                                | Practice within Achmea                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | Governance                                                                         |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| [AC04][AC04] | Microsoft recommends using VNet subnet injection (`subnetId`) or corporate proxy (`browserProxy`) to control browser network flow and reach private applications without public exposure.                           | Inbound Private Endpoints are not supported on `dataplaneUri` (HTTPS + EntraID). Outbound private connectivity uses `subnetId` (or client-side `exposeNetwork` from a VNet-hosted pipeline agent if `Microsoft.App` is not registered on the subscription). Storage-backed features (`reporting`, `sessionArtifacts`, `browserProfile`) default to `Disabled` because linked storage currently requires public network access.                                                                                                                                                                                                         | Bicep template, VNet NSG/Firewall governance                                       |
+| [AC05][AC05] | Microsoft recommends implementing [RBAC](https://docs.microsoft.com/en-us/azure/role-based-access-control/overview), disabling local authentication, and using managed identities for Storage and Key Vault access. | RBAC is used to authorize access using built-in roles (`Playwright Workspace Owner`, `Playwright Workspace Contributor`, `Playwright Workspace Reader`). Developers use a different account than administrators (Developers = AO account, Admin = AD account). Accounts are managed by IDM. Local authentication (`localAuth`) is disabled so only EntraID authentication is allowed. `identity` and `storageIdentity` enforce EntraID access to Storage and Key Vault.                                                                                                                                                                | Already in platform, Bicep template                                                |
+| [AC06][AC06] | Microsoft recommends implementing [RBAC](https://docs.microsoft.com/en-us/azure/role-based-access-control/overview).                                                                                                | The authorizations are designed based on the "least privilege" and "need to know" policies and approved by architecture. Accounts and authorizations are controlled by [IDM](https://achmea.sharepoint.com/sites/SP-14410/Paginas/default.aspx) and [Authorization Matrix](https://achmea.sharepoint.com/:f:/s/SP-14320/EqJ8c0FTa7JCrkhtefcM3zEBEWc7kwGy_Z8a5q3GzmsGHQ?e=s8GHSq). See also CFW 5108 Soll-Ist, for PIM and RBAC rights. When VNet injection or BYOS is used, `Achmea VirtualNetwork Subnet Join` (`b26c1a36-3523-4716-9322-041ba9f8883e`) for `CloudNativeTesting DP` and `Storage Blob Data Contributor` for `storageIdentity` are scoped strictly to the target VNet/storage account, adhering to Achmea ABAC least-privilege guardrails (without requiring `Network Contributor`). | Already in platform, user responsibility, policy, governance via HR/IDM/AD/EntraID |
+| [AC10][AC10] | Microsoft recommends controlling browser execution region (`regionalAffinity`) and restricting private workspaces to designated VNet subnets (`subnetId`).                                                          | `regionalAffinity` is set to `Disabled` so client workers connect exclusively to cloud-hosted browsers in the workspace's Azure region (data residency in Achmea-approved EU regions). Private workspaces are bound to an approved VNet subnet (`subnetId`).                                                                                                                                                                                                                                                                                                                                                                           | Bicep template, Azure Policy (Allowed Locations)                                   |
+| [AC16][AC16] | Microsoft recommends governing persistent browser profiles via workspace RBAC and isolating trust boundaries.                                                                                                       | Portal session control is handled by Microsoft EntraID / Conditional Access. `browserProfile` is set to `Disabled` by default to prevent cross-session reuse of persisted cookies and authenticated session tokens. If explicitly enabled for automated workflows, separate workspaces must be used per trust boundary with strict RBAC.                                                                                                                                                                                                                                                                                               | Already in platform, Bicep template                                                |
+| [AU01][AU01] | Microsoft logs workspace management operations in the Azure Activity Log.                                                                                                                                           | Control-plane events are logged in the Azure Activity Log and sent to destinations specified in chapter 3.1. Resource-level Diagnostic Settings are not supported by Microsoft (see section 4).                                                                                                                                                                                                                                                                                                                                                                                                                                        | Already in platform (Activity Log)                                                 |
+| [AU02][AU02] | Protect audit records and any optional session artifacts via central logging and Storage RBAC.                                                                                                                      | Activity Logs are sent centrally (chapter 3.1). If `reporting` or `sessionArtifacts` is enabled, artifacts in BYO Storage must be protected via Storage RBAC and short lifecycle retention policies.                                                                                                                                                                                                                                                                                                                                                                                                                                   | Deployed and monitored through policies, Storage baseline                          |
+| [AU04][AU04] | Monitor auditable events in central SIEM / Log Analytics systems.                                                                                                                                                   | Activity Logs are sent to the destinations specified in chapter 3.1 for monitoring and analysis.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | Deployed and monitored through policies                                            |
+| [AU08][AU08] | Capture control-plane audit events and optional browser session audit trails where required.                                                                                                                        | Activity Logs capture workspace lifecycle and RBAC changes. For AI agent / MCP browser sessions requiring forensic traceability, `sessionArtifacts` can be explicitly enabled to record page screenshots, network traffic, and console logs to BYO Storage.                                                                                                                                                                                                                                                                                                                                                                            | Deployed and monitored through policies, Responsibility of Application Manager     |
+| [CA22][CA22] | Microsoft provides Web Bot Auth cryptographic HTTP Message Signatures to prove legitimate automated browser identity to WAF and bot-management providers.                                                           | `webBotAuth` is `Disabled` by default. When enabled for external WAF-protected targets, customer-dedicated `Workspace` signing keys (`signingKey: 'Workspace'`) must be used instead of shared Microsoft-managed keys to preserve organizational attribution; separate workspaces are required when distinct signed identities are needed.                                                                                                                                                                                                                                                                                             | Bicep template, Responsibility of Application Manager                              |
+| [CP11][CP11] | Responsibility of the customer.                                                                                                                                                                                     | There is no built-in backup and restore for Playwright Workspaces. Browser sessions are ephemeral, and Playwright test suites and Bicep templates are version-controlled in Azure DevOps Git repositories. Backup/retention of any artifacts stored in BYO Storage is the responsibility of the Application Manager.                                                                                                                                                                                                                                                                                                                   | Responsibility of Application Manager                                              |
+| [DT07][DT07] | Microsoft enforces HTTPS/TLS for all control-plane and data-plane endpoints.                                                                                                                                        | Data in transit to and from `dataplaneUri` is encrypted with HTTPS/TLS. It is not possible to configure a minimum TLS version on the workspace; enforcing TLS 1.2+ on target applications under test and on any corporate `browserProxy` is the responsibility of the Application Manager.                                                                                                                                                                                                                                                                                                                                             | Already in platform, Responsibility of Application Manager                         |
+| [DT08][DT08] | Service-side workspace metadata and encrypted browser profiles are encrypted at rest with Microsoft-managed keys; BYO Storage uses customer storage account encryption.                                             | Service-side data and encrypted profiles are encrypted at rest by Microsoft. Any linked BYO Storage account (`storageUri`) inherits Achmea's Azure Storage baseline encryption settings.                                                                                                                                                                                                                                                                                                                                                                                                                                               | Already in platform, Storage baseline (when BYOS enabled)                          |
+| [DT09][DT09] | Minimize persisted browser/session data and keep browser execution within approved regions.                                                                                                                         | Test workloads must use synthetic or anonymized test data rather than production PII. `regionalAffinity`, `reporting`, `sessionArtifacts`, and `browserProfile` are all `Disabled` by default to enforce data residency and prevent unintended storage of screenshots, DOM content, network traces, and session cookies.                                                                                                                                                                                                                                                                                                               | Bicep template, Responsibility of Application Manager                              |
+| [IA09][IA09] | Microsoft recommends implementing [RBAC](https://docs.microsoft.com/en-us/azure/role-based-access-control/overview), disabling local authentication, and using managed identities.                                  | Identity management is managed with IDM. Personal account (AA, AO, AD) membership to WindowsAD security groups, which are synced to EntraID and authorized to the resource with Azure RBAC/IAM, is controlled by the SAP IDM system. Local authentication (`localAuth`) is disabled so only EntraID authentication is allowed; `identity` and `storageIdentity` authenticate to Azure Storage and Key Vault without static credentials.                                                                                                                                                                                                | Already in platform, Bicep template                                                |
+| [IA15][IA15] | Log auditable workspace operations to SIEM systems for non-repudiation.                                                                                                                                             | Control-plane events are logged in the Activity Log and forwarded to destinations specified in chapter 3.1. Resource-level Diagnostic Settings are not yet supported (see section 4).                                                                                                                                                                                                                                                                                                                                                                                                                                                  | Already in platform (Activity Log)                                                 |
+| [NW13][NW13] | Microsoft recommends using VNet subnet injection (`subnetId`) and NSGs/firewalls for private workspace connectivity.                                                                                                | Inbound IP restrictions and Private Endpoints on `dataplaneUri` are not supported. When testing private apps, `subnetId` injects browsers into a delegated VNet subnet protected by NSGs and the hub firewall; BYOS features requiring public storage access remain `Disabled` by default.                                                                                                                                                                                                                                                                                                                                             | Bicep template, VNet NSG/Firewall governance                                       |
+| [NW15][NW15] | Microsoft provides Bring-Your-Own-Proxy (`browserProxy`) to route outbound browser traffic through corporate proxy infrastructure.                                                                                  | `browserProxy` is `Disabled` by default to prevent unmanaged proxy routing. When enabled for regulated egress, outbound browser traffic routes through Achmea's corporate proxy pools using domain-based rules, with proxy credentials stored securely in Azure Key Vault and fetched via managed identity.                                                                                                                                                                                                                                                                                                                            | Bicep template, Responsibility of Application Manager                              |
+| [NW16][NW16] | Microsoft recommends isolating private workspaces in a dedicated delegated subnet.                                                                                                                                  | `subnetId` injects cloud browsers into a dedicated subnet delegated to `Microsoft.App/environments` (minimum `/27`) in the same Azure region as the workspace. Immutable after creation.                                                                                                                                                                                                                                                                                                                                                                                                                                               | Bicep template, VNet design governance                                             |
+| [SA11][SA11] | Responsibility of the customer, but Rules of Engagement of Microsoft need to be followed.                                                                                                                           | It is the Application Manager's responsibility to validate Playwright test suites and AI browser agents and ensure they target only authorized applications in accordance with Microsoft's Rules of Engagement.                                                                                                                                                                                                                                                                                                                                                                                                                        | Responsibility of Application Manager                                              |
+| [SA12][SA12] | Responsibility of the customer, but Rules of Engagement of Microsoft need to be followed.                                                                                                                           | It is the Application Manager's responsibility to maintain and scan Playwright packages and test dependencies for vulnerabilities.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | Responsibility of Application Manager                                              |
+
+
+[AC01]: ../../ESA-itemlist.md#ac01---access-enforcement-user
+[AC02]: ../../ESA-itemlist.md#ac02---access-enforcement-system-and-application
+[AC03]: ../../ESA-itemlist.md#ac03---user-authorization
+[AC04]: ../../ESA-itemlist.md#ac04---information-flow-enforcement
+[AC05]: ../../ESA-itemlist.md#ac05---separation-of-duties
+[AC06]: ../../ESA-itemlist.md#ac06---least-privilege
+[AC07]: ../../ESA-itemlist.md#ac07---hardening-the-operating-system-and-network
+[AC08]: ../../ESA-itemlist.md#ac08---enrollment-process
+[AC09]: ../../ESA-itemlist.md#ac09---access-to-development-and-source-code
+[AC10]: ../../ESA-itemlist.md#ac10---identify-the-location-of-computing-devices-in-use
+[AC11]: ../../ESA-itemlist.md#ac11---special-privileges-&-utilities
+[AC12]: ../../ESA-itemlist.md#ac12---terminating-access
+[AC13]: ../../ESA-itemlist.md#ac13---unsuccessful-login-attempts
+[AC14]: ../../ESA-itemlist.md#ac14---system-use-notification
+[AC15]: ../../ESA-itemlist.md#ac15---previous-logon-notification
+[AC16]: ../../ESA-itemlist.md#ac16---session-control
+[AC17]: ../../ESA-itemlist.md#ac17---remote-access
+[AC18]: ../../ESA-itemlist.md#ac18---access-control-for-portable-and-mobile-devices
+[AC19]: ../../ESA-itemlist.md#ac19---use-of-encryption-as-access-enforcement
+[AC20]: ../../ESA-itemlist.md#ac20---accessing-specific-tooling
+[AC21]: ../../ESA-itemlist.md#ac21---portable-media-control
+[AC22]: ../../ESA-itemlist.md#ac22---access-contractors-&-suppliers
+[AT01]: ../../ESA-itemlist.md#at01---security-awareness
+[AT02]: ../../ESA-itemlist.md#at02---security-training
+[AT03]: ../../ESA-itemlist.md#at03---special-awareness-using-cryptographic-keys
+[AT04]: ../../ESA-itemlist.md#at04---secure-application-development-training
+[AT05]: ../../ESA-itemlist.md#at05---clean-desk-policy
+[AT06]: ../../ESA-itemlist.md#at06---security-policy
+[AT07]: ../../ESA-itemlist.md#at07---audit-record-retention
+[AU01]: ../../ESA-itemlist.md#au01---auditable-events
+[AU02]: ../../ESA-itemlist.md#au02---protection-of-audit-records
+[AU03]: ../../ESA-itemlist.md#au03---audit-storage-capacity-and-availability
+[AU04]: ../../ESA-itemlist.md#au04---automated-audit-monitoring,-analysis,-and-reporting
+[AU05]: ../../ESA-itemlist.md#au05---time-stamps
+[AU07]: ../../ESA-itemlist.md#au07---audit-record-retention
+[AU08]: ../../ESA-itemlist.md#au08---event-logging-&-monitoring-and-content
+[AU09]: ../../ESA-itemlist.md#au09---monitoring-applications,-systems-and-network-devices
+[AU10]: ../../ESA-itemlist.md#au10---forensic-investigation-&-readiness
+[AU11]: ../../ESA-itemlist.md#au11---logging-&-monitoring-network-activity
+[AU12]: ../../ESA-itemlist.md#au12---intrusion-detection-and-prevention
+[CA01]: ../../ESA-itemlist.md#ca01---use-of-cryptography
+[CA02]: ../../ESA-itemlist.md#ca02---encryption-wireless
+[CA03]: ../../ESA-itemlist.md#ca03---device-encryption
+[CA04]: ../../ESA-itemlist.md#ca04---cryptographic-protection
+[CA05]: ../../ESA-itemlist.md#ca05---crypto-key-length-and-algorithms
+[CA06]: ../../ESA-itemlist.md#ca06---information-leakage-protection
+[CA07]: ../../ESA-itemlist.md#ca07---information-leakage-protection-procedures
+[CA08]: ../../ESA-itemlist.md#ca08---information-leakage-protection-enforcement
+[CA09]: ../../ESA-itemlist.md#ca09---rights-management
+[CA10]: ../../ESA-itemlist.md#ca10---public-key-infrastructure-certificates
+[CA11]: ../../ESA-itemlist.md#ca11---certificate-authority-&-crypto-management
+[CA12]: ../../ESA-itemlist.md#ca12---certificate-lifecycle
+[CA13]: ../../ESA-itemlist.md#ca13---certificate-separation-practises
+[CA14]: ../../ESA-itemlist.md#ca14---certificate-infrastructure-or-pki-protection
+[CA15]: ../../ESA-itemlist.md#ca15---procedures-public-key-infrastructure-certificates
+[CA16]: ../../ESA-itemlist.md#ca16---pki-integration
+[CA17]: ../../ESA-itemlist.md#ca17---certificate-practise-statement-(cps)
+[CA18]: ../../ESA-itemlist.md#ca18---code-signing
+[CA19]: ../../ESA-itemlist.md#ca19---crypto-standards-and-protocols
+[CA20]: ../../ESA-itemlist.md#ca20---hashing-functions
+[CA21]: ../../ESA-itemlist.md#ca21---data-transport-encryption-and-de-cryption
+[CA22]: ../../ESA-itemlist.md#ca22---digitally-signing
+[CM01]: ../../ESA-itemlist.md#cm01---application-partitioning
+[CM02]: ../../ESA-itemlist.md#cm02---patch-management
+[CM03]: ../../ESA-itemlist.md#cm03---critical-patching-and-emergency-fixes
+[CM04]: ../../ESA-itemlist.md#cm04---secure-by-default
+[CM05]: ../../ESA-itemlist.md#cm05---information-system-component-inventory-&-monitoring
+[CM06]: ../../ESA-itemlist.md#cm06---fail-secure
+[CP01]: ../../ESA-itemlist.md#cp01---contingency-planning-policy-and-procedures
+[CP02]: ../../ESA-itemlist.md#cp02---contingency-plan
+[CP03]: ../../ESA-itemlist.md#cp03---contingency-training
+[CP04]: ../../ESA-itemlist.md#cp04---alternate-storage-site
+[CP05]: ../../ESA-itemlist.md#cp05---alternate-processing-site
+[CP06]: ../../ESA-itemlist.md#cp06---telecommunications-services
+[CP07]: ../../ESA-itemlist.md#cp07---information-system-backup
+[CP08]: ../../ESA-itemlist.md#cp08---protection-of-backups-in-transit
+[CP09]: ../../ESA-itemlist.md#cp09---information-system-recovery-and-reconstitution
+[CP10]: ../../ESA-itemlist.md#cp10---protection-and-cp-certificate-authority
+[CP11]: ../../ESA-itemlist.md#cp11---recovery-testing
+[CP12]: ../../ESA-itemlist.md#cp12---capacity-planning
+[CP13]: ../../ESA-itemlist.md#cp13---security-breaches
+[CP14]: ../../ESA-itemlist.md#cp14---reporting-(security)-incidents
+[CP15]: ../../ESA-itemlist.md#cp15---handling-(security)-incidents
+[CP16]: ../../ESA-itemlist.md#cp16---direct-reporting-security-incidents
+[CP17]: ../../ESA-itemlist.md#cp17---responsible-disclosure
+[DT01]: ../../ESA-itemlist.md#dt01---storage-security
+[DT02]: ../../ESA-itemlist.md#dt02---network-storage-systems
+[DT03]: ../../ESA-itemlist.md#dt03---destroy-data-securely
+[DT04]: ../../ESA-itemlist.md#dt04---database-protection
+[DT05]: ../../ESA-itemlist.md#dt05---media-access-control
+[DT06]: ../../ESA-itemlist.md#dt06---data-classification
+[DT07]: ../../ESA-itemlist.md#dt07---data-protection-and-encryption-in-transit
+[DT08]: ../../ESA-itemlist.md#dt08---data-protection-and-encryption-at-rest
+[DT09]: ../../ESA-itemlist.md#dt09---data-minimalization
+[DT10]: ../../ESA-itemlist.md#dt10---data-anonymization
+[DT11]: ../../ESA-itemlist.md#dt11---media-or-data-protection-policy
+[DT12]: ../../ESA-itemlist.md#dt12---media-labeling
+[DT13]: ../../ESA-itemlist.md#dt13---media-storage
+[DT14]: ../../ESA-itemlist.md#dt14---media-transport
+[DT15]: ../../ESA-itemlist.md#dt15---media-sanitization-and-disposal
+[DT16]: ../../ESA-itemlist.md#dt16---exchange-of-information
+[IA01]: ../../ESA-itemlist.md#ia01---permitted-actions-without-identification-or-authentication
+[IA02]: ../../ESA-itemlist.md#ia02---user-identification-and-authentication
+[IA03]: ../../ESA-itemlist.md#ia03---authentication-standard
+[IA04]: ../../ESA-itemlist.md#ia04---authentication:-strong
+[IA05]: ../../ESA-itemlist.md#ia05---authentication:-biometric-(not-yet-applied)
+[IA06]: ../../ESA-itemlist.md#ia06---device-identification-and-authentication-(standard)
+[IA07]: ../../ESA-itemlist.md#ia07---device-identification-and-authentication-(strong)
+[IA08]: ../../ESA-itemlist.md#ia08---identifier-management
+[IA09]: ../../ESA-itemlist.md#ia09---identity-and-access-management
+[IA10]: ../../ESA-itemlist.md#ia10---reduced-sign-on-process
+[IA11]: ../../ESA-itemlist.md#ia11---provisioning
+[IA12]: ../../ESA-itemlist.md#ia12---authenticator-management
+[IA13]: ../../ESA-itemlist.md#ia13---authenticator-feedback
+[IA14]: ../../ESA-itemlist.md#ia14---cryptographic-module-authentication
+[IA15]: ../../ESA-itemlist.md#ia15---non-repudiation-(authenticity-and-integrity)
+[IA16]: ../../ESA-itemlist.md#ia16---password-policy
+[MA01]: ../../ESA-itemlist.md#ma01---controlled-maintenance
+[MA02]: ../../ESA-itemlist.md#ma02---maintenance-tools
+[MA03]: ../../ESA-itemlist.md#ma03---remote-maintenance
+[NW01]: ../../ESA-itemlist.md#nw01---networking-security
+[NW02]: ../../ESA-itemlist.md#nw02---routing-configuration
+[NW03]: ../../ESA-itemlist.md#nw03---external-network-connections
+[NW04]: ../../ESA-itemlist.md#nw04---networking-protocols
+[NW05]: ../../ESA-itemlist.md#nw05---network-shielding
+[NW06]: ../../ESA-itemlist.md#nw06---dial-up-security
+[NW07]: ../../ESA-itemlist.md#nw07---wireless-access-control-&-management
+[NW08]: ../../ESA-itemlist.md#nw08---wireless-access-restriction
+[NW09]: ../../ESA-itemlist.md#nw09---guest-networking
+[NW10]: ../../ESA-itemlist.md#nw10---restricting-network-connections
+[NW11]: ../../ESA-itemlist.md#nw11---telephony-security
+[NW12]: ../../ESA-itemlist.md#nw12---application-and-network-based-firewall
+[NW13]: ../../ESA-itemlist.md#nw13---host-based-firewall
+[NW14]: ../../ESA-itemlist.md#nw14---time-synchronisation
+[NW15]: ../../ESA-itemlist.md#nw15---proxy-service
+[NW16]: ../../ESA-itemlist.md#nw16---network-segregation
+[NW17]: ../../ESA-itemlist.md#nw17---reverse-proxy-service
+[NW18]: ../../ESA-itemlist.md#nw18---web-access-and-content-screening
+[NW19]: ../../ESA-itemlist.md#nw19---voice-over-ip
+[NW20]: ../../ESA-itemlist.md#nw20---network-review
+[NW21]: ../../ESA-itemlist.md#nw21---(network)-load-balancing
+[NW22]: ../../ESA-itemlist.md#nw22---network-documentation
+[PE01]: ../../ESA-itemlist.md#pe01---physical-access-authorizations
+[PE02]: ../../ESA-itemlist.md#pe02---physical-access-control-and-protection
+[PE03]: ../../ESA-itemlist.md#pe03---monitoring-physical-access
+[PE04]: ../../ESA-itemlist.md#pe04---visitor-control
+[PE05]: ../../ESA-itemlist.md#pe05---visitor-access-records
+[PE06]: ../../ESA-itemlist.md#pe06---physical-information-leakage-protection
+[PE07]: ../../ESA-itemlist.md#pe07---physical-network-protection
+[PE08]: ../../ESA-itemlist.md#pe08---physical-protection-(computing)
+[PE09]: ../../ESA-itemlist.md#pe09---critical-facilities
+[PE10]: ../../ESA-itemlist.md#pe10---emergency-power
+[PS01]: ../../ESA-itemlist.md#ps01---personnel-screening
+[PS02]: ../../ESA-itemlist.md#ps02---rules-of-behaviour-&-security-policy
+[PS03]: ../../ESA-itemlist.md#ps03---personnel-termination
+[PS04]: ../../ESA-itemlist.md#ps04---personnel-transfer
+[PS05]: ../../ESA-itemlist.md#ps05---access-agreements
+[PS06]: ../../ESA-itemlist.md#ps06---third-party-personnel-security
+[PS07]: ../../ESA-itemlist.md#ps07---personnel-sanctions
+[PS08]: ../../ESA-itemlist.md#ps08---returning-assets-of-achmea
+[PS09]: ../../ESA-itemlist.md#ps09---personnel-and-contracts
+[PS10]: ../../ESA-itemlist.md#ps10---protecting-assets-of-achmea
+[SA01]: ../../ESA-itemlist.md#sa01---web-application-protection
+[SA02]: ../../ESA-itemlist.md#sa02---web-content-protection
+[SA03]: ../../ESA-itemlist.md#sa03---software-usage-restrictions
+[SA04]: ../../ESA-itemlist.md#sa04---workstations-(traditional)
+[SA05]: ../../ESA-itemlist.md#sa05---mobile-devices
+[SA06]: ../../ESA-itemlist.md#sa06---unmanaged-devices-regulations
+[SA07]: ../../ESA-itemlist.md#sa07---unmanaged-devices-access
+[SA08]: ../../ESA-itemlist.md#sa08---user-installed-software
+[SA09]: ../../ESA-itemlist.md#sa09---security-engineering-principles
+[SA10]: ../../ESA-itemlist.md#sa10---external-information-system-security
+[SA11]: ../../ESA-itemlist.md#sa11---security-testing
+[SA12]: ../../ESA-itemlist.md#sa12---vulnerability-scanning
+[SA13]: ../../ESA-itemlist.md#sa13---separation-of-functionality
+[SA14]: ../../ESA-itemlist.md#sa14---promotion-criteria
+[SA15]: ../../ESA-itemlist.md#sa15---development-infrastructure-separation
+[SA16]: ../../ESA-itemlist.md#sa16---secure-application-development-and-system-design
+[SA17]: ../../ESA-itemlist.md#sa17---developer-configuration-management
+[SA18]: ../../ESA-itemlist.md#sa18---code-escrow
+[SA19]: ../../ESA-itemlist.md#sa19---security-agreements
+[SA20]: ../../ESA-itemlist.md#sa20---controlled-changes
+[SA21]: ../../ESA-itemlist.md#sa21---zero-footprint-&-wipe
+[SC01]: ../../ESA-itemlist.md#sc01---application-partitioning
+[SC02]: ../../ESA-itemlist.md#sc02---restricting-system-services,-settings-and-utilities
+[SC03]: ../../ESA-itemlist.md#sc03---restricting-system-accounts
+[SC04]: ../../ESA-itemlist.md#sc04---system-documentation
+[SC05]: ../../ESA-itemlist.md#sc05---office-printing-&-output-security
+[SC06]: ../../ESA-itemlist.md#sc06---virtual-system-protection
+[SC07]: ../../ESA-itemlist.md#sc07---security-function-isolation
+[SC08]: ../../ESA-itemlist.md#sc08---internal-information-protection
+[SC09]: ../../ESA-itemlist.md#sc09---information-remnance
+[SC10]: ../../ESA-itemlist.md#sc10---(distributed)-denial-of-service-protection
+[SC11]: ../../ESA-itemlist.md#sc11---resource-priority
+[SC12]: ../../ESA-itemlist.md#sc12---boundary-protection
+[SC13]: ../../ESA-itemlist.md#sc13---transmission-integrity
+[SC14]: ../../ESA-itemlist.md#sc14---transmission-confidentiality
+[SC15]: ../../ESA-itemlist.md#sc15---network-disconnect
+[SC16]: ../../ESA-itemlist.md#sc16---trusted-path
+[SC17]: ../../ESA-itemlist.md#sc17---collaborative-computing
+[SC18]: ../../ESA-itemlist.md#sc18---secure-name-/-address-resolution-service
+[SC19]: ../../ESA-itemlist.md#sc19---session-authenticity
+[SC20]: ../../ESA-itemlist.md#sc20---installation-authenticity-and-integrity
+[SC21]: ../../ESA-itemlist.md#sc21---electronic-messaging-protection-and-routing
+[SC22]: ../../ESA-itemlist.md#sc22---file-upload
+[SI01]: ../../ESA-itemlist.md#si01---spam-&-malicious-code-protection
+[SI02]: ../../ESA-itemlist.md#si02---information-system-monitoring-tools-and-techniques
+[SI03]: ../../ESA-itemlist.md#si03---hypervisor-or-virtual-environment-protection
+[SI04]: ../../ESA-itemlist.md#si04---software-and-information-integrity
+[SI05]: ../../ESA-itemlist.md#si05---information-input-restrictions
+[SI06]: ../../ESA-itemlist.md#si06---information-integrity
+[SI07]: ../../ESA-itemlist.md#si07---information-accuracy,-completeness,-validity,-and-authenticity
+[SI08]: ../../ESA-itemlist.md#si08---error-handling
+[SI09]: ../../ESA-itemlist.md#si09---information-output-handling-and-retention
+[SI10]: ../../ESA-itemlist.md#si10---vulnerability-scanning
+[SM01]: ../../ESA-itemlist.md#sm01---offering
+[SM02]: ../../ESA-itemlist.md#sm02---evaluating-contractors-&-suppliers
+[SM03]: ../../ESA-itemlist.md#sm03---subcontractors
+[SM04]: ../../ESA-itemlist.md#sm04---acquisition,-development-and-maintenance
